@@ -1,0 +1,423 @@
+import javax.swing.*;
+import java.awt.*;
+import java.awt.image.BufferedImage;
+import java.sql.*;
+import java.util.ArrayList;
+
+// QR LIBS
+import com.github.sarxos.webcam.Webcam;
+import com.github.sarxos.webcam.WebcamPanel;
+import com.google.zxing.*;
+import com.google.zxing.common.HybridBinarizer;
+import com.google.zxing.client.j2se.BufferedImageLuminanceSource;
+
+// ================= PRODUCT =================
+class Product {
+    int id;
+    String name;
+    double price;
+    int stock;
+
+    public Product(int id, String name, double price, int stock) {
+        this.id = id;
+        this.name = name;
+        this.price = price;
+        this.stock = stock;
+    }
+
+    public double getStudentPrice() {
+        return price * 0.80;
+    }
+
+    public String toString() {
+        return name + " | ₱" + String.format("%.2f", getStudentPrice()) + " | Stock: " + stock;
+    }
+}
+
+// ================= CART =================
+class CartItem {
+    Product product;
+    int quantity;
+
+    public CartItem(Product p, int q) {
+        product = p;
+        quantity = q;
+    }
+
+    public double getSubtotal() {
+        return product.getStudentPrice() * quantity;
+    }
+}
+
+// ================= QR SCANNER =================
+class QRScannerUI extends JFrame implements Runnable {
+
+    private Webcam webcam;
+    private boolean running = true;
+    private String resultText = null;
+
+    public QRScannerUI() {
+
+        setTitle("Scan QR");
+        setSize(400, 300);
+        setLayout(new BorderLayout());
+        setLocationRelativeTo(null);
+
+        try {
+            webcam = Webcam.getDefault();
+
+            if (webcam == null) {
+                JOptionPane.showMessageDialog(this, "No camera detected!");
+                return;
+            }
+
+            webcam.open();
+
+            WebcamPanel panel = new WebcamPanel(webcam);
+            add(panel, BorderLayout.CENTER);
+
+            setVisible(true);
+
+            new Thread(this).start();
+
+        } catch (Exception e) {
+            JOptionPane.showMessageDialog(this, "Camera failed: " + e.getMessage());
+            e.printStackTrace();
+        }
+    }
+
+    public String getResult() {
+        return resultText;
+    }
+
+    public void run() {
+        while (running) {
+            try {
+                BufferedImage image = webcam.getImage();
+                if (image == null) continue;
+
+                try {
+                    LuminanceSource source = new BufferedImageLuminanceSource(image);
+                    BinaryBitmap bitmap = new BinaryBitmap(new HybridBinarizer(source));
+
+                    Result result = new MultiFormatReader().decode(bitmap);
+                    resultText = result.getText();
+
+                    running = false;
+                    webcam.close();
+                    dispose();
+
+                } catch (NotFoundException e) {
+                    // no QR yet
+                }
+
+                Thread.sleep(100);
+
+            } catch (Exception e) {
+                e.printStackTrace();
+                running = false;
+            }
+        }
+    }
+}
+
+// ================= MAIN SYSTEM =================
+public class MabiniVendingSystem_COMPLETE {
+
+    static ArrayList<Product> inventory = new ArrayList<>();
+    static ArrayList<CartItem> cart = new ArrayList<>();
+
+    static double balance = 0;
+    static String studentID = "";
+
+    // ================= DB =================
+    static Connection connect() throws SQLException {
+        return DriverManager.getConnection(
+                "jdbc:mysql://localhost:3306/mabini_vending",
+                "root",
+                ""
+        );
+    }
+
+    public static void main(String[] args) {
+        loginScreen();
+    }
+
+    // ================= VALIDATE =================
+    static boolean validateStudent(String id) {
+        if (id == null || id.isEmpty()) return false;
+
+        try (Connection conn = connect();
+             PreparedStatement ps = conn.prepareStatement("SELECT * FROM students WHERE id=?")) {
+
+            ps.setInt(1, Integer.parseInt(id));
+            ResultSet rs = ps.executeQuery();
+            return rs.next();
+
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    // ================= LOGIN =================
+    static void loginScreen() {
+        JFrame frame = new JFrame("QR Login");
+
+        JLabel label = new JLabel("Enter or Scan Student ID:");
+        JTextField field = new JTextField();
+
+        JButton loginBtn = new JButton("Login");
+        JButton scanBtn = new JButton("Scan QR");
+
+        label.setBounds(40, 20, 220, 30);
+        field.setBounds(40, 50, 220, 30);
+        loginBtn.setBounds(40, 90, 220, 40);
+        scanBtn.setBounds(40, 140, 220, 40);
+
+        loginBtn.addActionListener(e -> {
+            try {
+                String input = field.getText();
+
+                if (!validateStudent(input)) {
+                    JOptionPane.showMessageDialog(frame, "Invalid Student!");
+                } else {
+                    studentID = input;
+                    frame.dispose();
+                    mainGUI();
+                }
+            } catch (Exception ex) {
+                ex.printStackTrace();
+            }
+        });
+
+        scanBtn.addActionListener(e -> {
+            QRScannerUI scanner = new QRScannerUI();
+
+            new Thread(() -> {
+                while (scanner.getResult() == null) {
+                    try { Thread.sleep(200); } catch (Exception ignored) {}
+                }
+
+                String scanned = scanner.getResult();
+
+                if (validateStudent(scanned)) {
+                    studentID = scanned;
+
+                    SwingUtilities.invokeLater(() -> {
+                        frame.dispose();
+                        mainGUI();
+                    });
+
+                } else {
+                    JOptionPane.showMessageDialog(frame, "Invalid QR!");
+                }
+            }).start();
+        });
+
+        frame.add(label);
+        frame.add(field);
+        frame.add(loginBtn);
+        frame.add(scanBtn);
+
+        frame.setSize(300, 250);
+        frame.setLayout(null);
+        frame.setVisible(true);
+    }
+
+    // ================= MAIN GUI =================
+    static void mainGUI() {
+        JFrame frame = new JFrame("Vending Machine");
+
+        JLabel userLabel = new JLabel("User: " + studentID);
+        JLabel balanceLabel = new JLabel("Balance: ₱" + balance);
+
+        DefaultListModel<String> productModel = new DefaultListModel<>();
+        JList<String> productList = new JList<>(productModel);
+
+        DefaultListModel<String> cartModel = new DefaultListModel<>();
+        JList<String> cartList = new JList<>(cartModel);
+
+        loadProducts(productModel);
+
+        JScrollPane pScroll = new JScrollPane(productList);
+        JScrollPane cScroll = new JScrollPane(cartList);
+
+        JButton addBalance = new JButton("Add Balance");
+        JButton addCart = new JButton("Add to Cart");
+        JButton checkout = new JButton("Checkout");
+
+        userLabel.setBounds(20, 10, 200, 30);
+        balanceLabel.setBounds(220, 10, 200, 30);
+
+        pScroll.setBounds(20, 50, 200, 200);
+        cScroll.setBounds(230, 50, 200, 200);
+
+        addBalance.setBounds(20, 270, 120, 40);
+        addCart.setBounds(150, 270, 120, 40);
+        checkout.setBounds(280, 270, 120, 40);
+
+        addBalance.addActionListener(e -> {
+            try {
+                String input = JOptionPane.showInputDialog("Enter amount:");
+                if (input == null) return;
+
+                double amount = Double.parseDouble(input);
+                if (amount <= 0) throw new Exception();
+
+                balance += amount;
+                balanceLabel.setText("Balance: ₱" + balance);
+
+            } catch (Exception ex) {
+                JOptionPane.showMessageDialog(frame, "Invalid amount!");
+            }
+        });
+
+        addCart.addActionListener(e -> {
+            try {
+                if (balance < 100) {
+                    JOptionPane.showMessageDialog(frame, "Minimum ₱100 required!");
+                    return;
+                }
+
+                int index = productList.getSelectedIndex();
+                if (index == -1) return;
+
+                Product p = inventory.get(index);
+
+                String q = JOptionPane.showInputDialog("Quantity:");
+                if (q == null) return;
+
+                int qty = Integer.parseInt(q);
+
+                if (qty <= 0 || qty > p.stock) {
+                    JOptionPane.showMessageDialog(frame, "Invalid quantity!");
+                    return;
+                }
+
+                boolean found = false;
+                for (CartItem item : cart) {
+                    if (item.product.id == p.id) {
+                        item.quantity += qty;
+                        found = true;
+                        break;
+                    }
+                }
+
+                if (!found) cart.add(new CartItem(p, qty));
+
+                refreshCart(cartModel);
+
+            } catch (Exception ex) {
+                JOptionPane.showMessageDialog(frame, "Invalid input!");
+            }
+        });
+
+        checkout.addActionListener(e -> {
+            try {
+                if (cart.isEmpty()) return;
+
+                double total = 0;
+                int totalItems = 0;
+
+                StringBuilder receipt = new StringBuilder("=== RECEIPT ===\n\n");
+
+                for (CartItem item : cart) {
+                    double sub = item.getSubtotal();
+                    total += sub;
+                    totalItems += item.quantity;
+
+                    receipt.append(item.product.name)
+                            .append(" x").append(item.quantity)
+                            .append(" ₱").append(String.format("%.2f", sub)).append("\n");
+                }
+
+                double discount = (totalItems >= 5) ? total * 0.05 : 0;
+                double finalTotal = total - discount;
+
+                if (balance < finalTotal) {
+                    JOptionPane.showMessageDialog(frame, "Insufficient balance!");
+                    return;
+                }
+
+                for (CartItem item : cart) {
+                    item.product.stock -= item.quantity;
+                    updateStock(item.product);
+                }
+
+                balance -= finalTotal;
+                balanceLabel.setText("Balance: ₱" + balance);
+
+                receipt.append("\nTotal: ₱").append(String.format("%.2f", finalTotal));
+                receipt.append("\nRemaining: ₱").append(String.format("%.2f", balance));
+
+                JOptionPane.showMessageDialog(frame, receipt.toString());
+
+                cart.clear();
+                refreshCart(cartModel);
+                loadProducts(productModel);
+
+            } catch (Exception ex) {
+                ex.printStackTrace();
+                JOptionPane.showMessageDialog(frame, "Checkout error!");
+            }
+        });
+
+        frame.add(userLabel);
+        frame.add(balanceLabel);
+        frame.add(pScroll);
+        frame.add(cScroll);
+        frame.add(addBalance);
+        frame.add(addCart);
+        frame.add(checkout);
+
+        frame.setSize(470, 370);
+        frame.setLayout(null);
+        frame.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
+        frame.setVisible(true);
+    }
+
+    // ================= DB =================
+    static void loadProducts(DefaultListModel<String> model) {
+        inventory.clear();
+        model.clear();
+
+        try (Connection conn = connect();
+             Statement stmt = conn.createStatement();
+             ResultSet rs = stmt.executeQuery("SELECT * FROM products")) {
+
+            while (rs.next()) {
+                Product p = new Product(
+                        rs.getInt("id"),
+                        rs.getString("name"),
+                        rs.getDouble("price"),
+                        rs.getInt("stock")
+                );
+
+                inventory.add(p);
+                model.addElement(p.toString());
+            }
+
+        } catch (Exception e) {
+            JOptionPane.showMessageDialog(null, "Database error!");
+        }
+    }
+
+    static void updateStock(Product p) {
+        try (Connection conn = connect();
+             PreparedStatement ps = conn.prepareStatement(
+                     "UPDATE products SET stock=? WHERE id=?")) {
+
+            ps.setInt(1, p.stock);
+            ps.setInt(2, p.id);
+            ps.executeUpdate();
+
+        } catch (Exception e) {}
+    }
+
+    static void refreshCart(DefaultListModel<String> model) {
+        model.clear();
+        for (CartItem c : cart) {
+            model.addElement(c.product.name + " x" + c.quantity);
+        }
+    }
+}
