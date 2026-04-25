@@ -1,0 +1,351 @@
+import javax.swing.*;
+import java.awt.*;
+import java.sql.*;
+import java.util.ArrayList;
+
+// QR LIBRARIES
+import com.github.sarxos.webcam.Webcam;
+import com.google.zxing.*;
+import com.google.zxing.common.HybridBinarizer;
+import com.google.zxing.client.j2se.BufferedImageLuminanceSource;
+import java.awt.image.BufferedImage;
+
+// PRODUCT
+class Product {
+    int id;
+    String name;
+    double price;
+    int stock;
+
+    public Product(int id, String name, double price, int stock) {
+        this.id = id;
+        this.name = name;
+        this.price = price;
+        this.stock = stock;
+    }
+
+    public double getStudentPrice() {
+        return price * 0.80;
+    }
+
+    public String toString() {
+        return name + " | ₱" + getStudentPrice() + " | Stock: " + stock;
+    }
+}
+
+// CART
+class CartItem {
+    Product product;
+    int quantity;
+
+    public CartItem(Product p, int q) {
+        product = p;
+        quantity = q;
+    }
+
+    public double getSubtotal() {
+        return product.getStudentPrice() * quantity;
+    }
+}
+
+public class MabiniVendingSystem_ULTIMATE {
+
+    static ArrayList<Product> inventory = new ArrayList<>();
+    static ArrayList<CartItem> cart = new ArrayList<>();
+
+    static double balance = 0;
+    static String studentID = "";
+
+    // DB CONNECTION
+    static Connection connect() {
+        try {
+            return DriverManager.getConnection(
+                    "jdbc:mysql://localhost:3306/mabini_vending",
+                    "root",
+                    ""
+            );
+        } catch (Exception e) {
+            e.printStackTrace();
+            return null;
+        }
+    }
+
+    public static void main(String[] args) {
+        loginScreen();
+    }
+
+    // QR SCANNER
+    static String scanQR() {
+        Webcam webcam = Webcam.getDefault();
+        webcam.open();
+
+        try {
+            while (true) {
+                BufferedImage image = webcam.getImage();
+                if (image == null) continue;
+
+                LuminanceSource source = new BufferedImageLuminanceSource(image);
+                BinaryBitmap bitmap = new BinaryBitmap(new HybridBinarizer(source));
+
+                try {
+                    Result result = new MultiFormatReader().decode(bitmap);
+                    webcam.close();
+                    return result.getText();
+                } catch (NotFoundException e) {}
+            }
+        } finally {
+            webcam.close();
+        }
+    }
+
+    // VALIDATE STUDENT
+    static boolean validateStudent(String id) {
+        try {
+            Connection conn = connect();
+            PreparedStatement ps = conn.prepareStatement(
+                    "SELECT * FROM students WHERE id=?"
+            );
+
+            ps.setInt(1, Integer.parseInt(id));
+            ResultSet rs = ps.executeQuery();
+
+            if (rs.next()) return true;
+
+            conn.close();
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+        return false;
+    }
+
+    // LOGIN UI
+    static void loginScreen() {
+        JFrame frame = new JFrame("Mabini QR Login");
+
+        JLabel label = new JLabel("Enter or Scan Student ID:");
+        JTextField field = new JTextField();
+
+        JButton loginBtn = new JButton("Login");
+        JButton scanBtn = new JButton("Scan QR");
+
+        label.setBounds(40, 20, 220, 30);
+        field.setBounds(40, 50, 220, 30);
+        loginBtn.setBounds(40, 90, 220, 40);
+        scanBtn.setBounds(40, 140, 220, 40);
+
+        // MANUAL LOGIN
+        loginBtn.addActionListener(e -> {
+            String input = field.getText();
+
+            if (!validateStudent(input)) {
+                JOptionPane.showMessageDialog(frame, "Invalid Student!");
+            } else {
+                studentID = input;
+                frame.dispose();
+                mainGUI();
+            }
+        });
+
+        // QR LOGIN
+        scanBtn.addActionListener(e -> {
+            JOptionPane.showMessageDialog(frame, "Opening Camera...");
+
+            String scanned = scanQR();
+
+            if (validateStudent(scanned)) {
+                studentID = scanned;
+                frame.dispose();
+                mainGUI();
+            } else {
+                JOptionPane.showMessageDialog(frame, "Invalid QR!");
+            }
+        });
+
+        frame.add(label);
+        frame.add(field);
+        frame.add(loginBtn);
+        frame.add(scanBtn);
+
+        frame.setSize(300, 250);
+        frame.setLayout(null);
+        frame.setVisible(true);
+    }
+
+    // MAIN GUI
+    static void mainGUI() {
+        JFrame frame = new JFrame("Mabini Vending Machine");
+
+        JLabel userLabel = new JLabel("User: " + studentID);
+        JLabel balanceLabel = new JLabel("Balance: ₱" + balance);
+
+        DefaultListModel<String> productModel = new DefaultListModel<>();
+        JList<String> productList = new JList<>(productModel);
+
+        DefaultListModel<String> cartModel = new DefaultListModel<>();
+        JList<String> cartList = new JList<>(cartModel);
+
+        loadProducts(productModel);
+
+        JScrollPane pScroll = new JScrollPane(productList);
+        JScrollPane cScroll = new JScrollPane(cartList);
+
+        JButton addBalance = new JButton("Add Balance");
+        JButton addCart = new JButton("Add to Cart");
+        JButton checkout = new JButton("Checkout");
+
+        userLabel.setBounds(20, 10, 200, 30);
+        balanceLabel.setBounds(220, 10, 200, 30);
+
+        pScroll.setBounds(20, 50, 200, 200);
+        cScroll.setBounds(230, 50, 200, 200);
+
+        addBalance.setBounds(20, 270, 120, 40);
+        addCart.setBounds(150, 270, 120, 40);
+        checkout.setBounds(280, 270, 120, 40);
+
+        // ADD BALANCE
+        addBalance.addActionListener(e -> {
+            String input = JOptionPane.showInputDialog("Enter amount:");
+            try {
+                balance += Double.parseDouble(input);
+                balanceLabel.setText("Balance: ₱" + balance);
+            } catch (Exception ex) {}
+        });
+
+        // ADD TO CART
+        addCart.addActionListener(e -> {
+
+            if (balance < 100) {
+                JOptionPane.showMessageDialog(frame, "Minimum ₱100 required!");
+                return;
+            }
+
+            int index = productList.getSelectedIndex();
+            if (index == -1) return;
+
+            Product p = inventory.get(index);
+
+            String q = JOptionPane.showInputDialog("Quantity:");
+            try {
+                int qty = Integer.parseInt(q);
+
+                if (qty > p.stock) {
+                    JOptionPane.showMessageDialog(frame, "Not enough stock!");
+                    return;
+                }
+
+                cart.add(new CartItem(p, qty));
+                refreshCart(cartModel);
+
+            } catch (Exception ex) {}
+        });
+
+        // CHECKOUT
+        checkout.addActionListener(e -> {
+
+            if (cart.isEmpty()) return;
+
+            double total = 0;
+            int totalItems = 0;
+
+            StringBuilder receipt = new StringBuilder("=== RECEIPT ===\n\n");
+
+            for (CartItem item : cart) {
+                double sub = item.getSubtotal();
+                total += sub;
+                totalItems += item.quantity;
+
+                receipt.append(item.product.name)
+                        .append(" x").append(item.quantity)
+                        .append(" ₱").append(sub).append("\n");
+            }
+
+            double discount = 0;
+            if (totalItems >= 5) {
+                discount = total * 0.05;
+                receipt.append("\nBulk Discount: -₱").append(discount);
+            }
+
+            double finalTotal = total - discount;
+
+            if (balance < finalTotal) {
+                JOptionPane.showMessageDialog(frame, "Insufficient balance!");
+                return;
+            }
+
+            for (CartItem item : cart) {
+                item.product.stock -= item.quantity;
+                updateStock(item.product);
+            }
+
+            balance -= finalTotal;
+            balanceLabel.setText("Balance: ₱" + balance);
+
+            receipt.append("\nTotal: ₱").append(finalTotal);
+            receipt.append("\nRemaining: ₱").append(balance);
+
+            JOptionPane.showMessageDialog(frame, receipt.toString());
+
+            cart.clear();
+            refreshCart(cartModel);
+            loadProducts(productModel);
+        });
+
+        frame.add(userLabel);
+        frame.add(balanceLabel);
+        frame.add(pScroll);
+        frame.add(cScroll);
+        frame.add(addBalance);
+        frame.add(addCart);
+        frame.add(checkout);
+
+        frame.setSize(470, 370);
+        frame.setLayout(null);
+        frame.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
+        frame.setVisible(true);
+    }
+
+    static void loadProducts(DefaultListModel<String> model) {
+        inventory.clear();
+        model.clear();
+
+        try {
+            Connection conn = connect();
+            ResultSet rs = conn.createStatement().executeQuery("SELECT * FROM products");
+
+            while (rs.next()) {
+                Product p = new Product(
+                        rs.getInt("id"),
+                        rs.getString("name"),
+                        rs.getDouble("price"),
+                        rs.getInt("stock")
+                );
+
+                inventory.add(p);
+                model.addElement(p.toString());
+            }
+
+        } catch (Exception e) {}
+    }
+
+    static void updateStock(Product p) {
+        try {
+            Connection conn = connect();
+            PreparedStatement ps = conn.prepareStatement(
+                    "UPDATE products SET stock=? WHERE id=?"
+            );
+
+            ps.setInt(1, p.stock);
+            ps.setInt(2, p.id);
+            ps.executeUpdate();
+
+        } catch (Exception e) {}
+    }
+
+    static void refreshCart(DefaultListModel<String> model) {
+        model.clear();
+        for (CartItem c : cart) {
+            model.addElement(c.product.name + " x" + c.quantity);
+        }
+    }
+}
